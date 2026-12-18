@@ -15,7 +15,23 @@ android {
         versionCode = 7
         versionName = "0.7.0"
     }
+    // One permanent key, so every new build installs over the old one.
+    // The key file is in the repo but locked with a password that exists only as the
+    // GitHub secret DG_KEY_PASS — the file alone can't sign anything.
+    val keyPass: String? = System.getenv("DG_KEY_PASS")
+    signingConfigs {
+        create("stable") {
+            storeFile = rootProject.file("keystore/deviceguard.p12")
+            storeType = "pkcs12"
+            storePassword = keyPass
+            keyAlias = "deviceguard"
+            keyPassword = keyPass
+        }
+    }
     buildTypes {
+        debug {
+            if (!keyPass.isNullOrEmpty()) signingConfig = signingConfigs.getByName("stable")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

@@ -21,7 +21,18 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Check the signing secret is set
+        env:
+          DG_KEY_PASS: ${{ secrets.DG_KEY_PASS }}
+        run: |
+          if [ -z "$DG_KEY_PASS" ]; then
+            echo "::error::Add the repository secret DG_KEY_PASS (Settings > Secrets and variables > Actions) so every build uses the same signing key."
+            exit 1
+          fi
+
       - name: Run unit tests and build APK
+        env:
+          DG_KEY_PASS: ${{ secrets.DG_KEY_PASS }}
         run: |
           set -o pipefail
           ./gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee build.log
