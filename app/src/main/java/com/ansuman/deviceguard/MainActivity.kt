@@ -49,9 +49,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Findings reveal what's on the phone: block screenshots and the recent-apps thumbnail.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        // Text shared in from WhatsApp/SMS ("Share → Device Guard") opens the message checker.
+        val shared = intent?.takeIf { it.action == Intent.ACTION_SEND }?.getStringExtra(Intent.EXTRA_TEXT)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { DeviceGuardScreen() }
+                Surface(Modifier.fillMaxSize()) { DeviceGuardScreen(shared) }
             }
         }
     }
@@ -60,7 +62,7 @@ class MainActivity : ComponentActivity() {
 private enum class PassMode { EXPORT, IMPORT }
 
 @Composable
-private fun DeviceGuardScreen() {
+private fun DeviceGuardScreen(sharedText: String? = null) {
     val ctx = LocalContext.current
     val app = ctx.applicationContext
     val scope = rememberCoroutineScope()
@@ -76,6 +78,7 @@ private fun DeviceGuardScreen() {
     var monitoring by remember { mutableStateOf(MonitorWorker.isEnabled(app)) }
     var live by remember { mutableStateOf(GuardService.isEnabled(app)) }
     var showAccepted by remember { mutableStateOf(false) }
+    var checkerText by remember { mutableStateOf(sharedText) }
 
     fun scan() = scope.launch {
         busy = true
@@ -204,6 +207,8 @@ private fun DeviceGuardScreen() {
                 Switch(checked = live, onCheckedChange = { setLive(it) })
             }
             Spacer(Modifier.height(8.dp))
+            Button(onClick = { checkerText = "" }, modifier = Modifier.fillMaxWidth()) { Text("Check a message or link") }
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = { safeDns() }, modifier = Modifier.fillMaxWidth()) { Text("Block phishing sites (set safe DNS)") }
         }
         item {
@@ -269,6 +274,8 @@ private fun DeviceGuardScreen() {
         )
     }
 
+    checkerText?.let { initial -> MessageCheckerDialog(initial) { checkerText = null } }
+
     passMode?.let { mode ->
         PassphraseDialog(mode, onDismiss = { passMode = null }) { pass -> passMode = null; runBackup(mode, pass) }
     }
@@ -326,6 +333,38 @@ private fun FindingCard(f: Finding, actionLabel: String?, onAction: () -> Unit) 
             }
         }
     }
+}
+
+@Composable
+private fun MessageCheckerDialog(initial: String, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    var result by remember { mutableStateOf(if (initial.isNotBlank()) LinkChecker.check(initial) else null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Check a message or link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Paste a suspicious SMS, WhatsApp message or link. Tip: in WhatsApp or Messages, long-press → Share → Device Guard. Checked on this phone only; nothing is sent anywhere.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(text, { text = it; result = null }, label = { Text("Message or link") }, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth())
+                result?.let { r ->
+                    val color = when (r.verdict) {
+                        LinkChecker.Verdict.DANGEROUS -> Color(0xFFC62828)
+                        LinkChecker.Verdict.SUSPICIOUS -> Color(0xFFEF6C00)
+                        LinkChecker.Verdict.NO_SIGNS -> Color(0xFF616161)
+                    }
+                    Text(r.verdict.label, color = color, fontWeight = FontWeight.Bold)
+                    r.reasons.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    if (r.verdict != LinkChecker.Verdict.NO_SIGNS) {
+                        Text("Don't click, call back or reply. To check with your bank, use the number on your card or passbook, not one in the message. Report fraud on 1930 or cybercrime.gov.in.",
+                            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { result = LinkChecker.check(text) }, enabled = text.isNotBlank()) { Text("Check") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable

@@ -1,7 +1,7 @@
 package com.ansuman.deviceguard.scan
 
 /** Special-access grants that matter far more than ordinary permissions. */
-enum class Access { ACCESSIBILITY, DEVICE_ADMIN, NOTIFICATION_LISTENER, OVERLAY, INSTALL_PACKAGES }
+enum class Access { ACCESSIBILITY, DEVICE_ADMIN, NOTIFICATION_LISTENER, OVERLAY, INSTALL_PACKAGES, ALL_FILES }
 
 /** Everything the correlation rules need about one user-installed app. Pure data, no Android types. */
 data class AppSignals(
@@ -46,6 +46,24 @@ object ThreatRules {
         "instantloan", "quickloan", "refund", "apk",
     )
 
+    /** Screen-sharing / remote-control apps scammers ask victims to install ("bank KYC", "customer care"). */
+    val REMOTE_ACCESS: Map<String, String> = mapOf(
+        "com.anydesk.anydeskandroid" to "AnyDesk",
+        "com.teamviewer.quicksupport.market" to "TeamViewer QuickSupport",
+        "com.teamviewer.teamviewer.market.mobile" to "TeamViewer",
+        "com.teamviewer.host.market" to "TeamViewer Host",
+        "com.carriez.flutter_hbb" to "RustDesk",
+        "com.sand.airdroid" to "AirDroid",
+        "com.sand.airdroidbiz" to "AirDroid Business",
+        "com.sand.airmirror" to "AirMirror",
+        "com.splashtop.streamer.addon.knox" to "Splashtop",
+    )
+
+    private val MEDIA = setOf(
+        "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+    )
+
     fun normalise(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
 
     fun evaluate(apps: List<AppSignals>): List<Finding> = apps.flatMap(::evaluateOne)
@@ -86,7 +104,23 @@ object ThreatRules {
                 "Installed outside a store in the last 7 days and allowed to install other apps. Droppers use this to pull in the real malware.")
         }
 
-        // 4. Lookalike of a bank/UPI app.
+        // 4. Remote-control apps: the tool behind most "customer care / KYC" frauds.
+        REMOTE_ACCESS[a.pkg]?.let { name ->
+            flag(Severity.HIGH, "Remote-control app installed ($name)",
+                "Scammers posing as bank, KYC, courier or customer-care staff ask you to install this so they can watch your screen " +
+                    "while you type your OTP and PIN. No bank ever asks for this. Uninstall it unless you use it yourself for work, " +
+                    "and never give anyone its code.")
+        }
+
+        // 5. Photos, videos and files readable by an app from outside the store.
+        val media = MEDIA.any { it in a.granted }
+        if (a.sideloaded && (Access.ALL_FILES in a.access || media)) {
+            flag(Severity.HIGH, "Photo & file theft risk",
+                "Installed outside a store and can read your ${if (Access.ALL_FILES in a.access) "entire storage" else "photos and videos"}. " +
+                    "Revoke it unless you fully trust this app.")
+        }
+
+        // 6. Lookalike of a bank/UPI app.
         val name = normalise(a.label)
         for ((official, pkgs) in OFFICIAL) {
             if (a.pkg in pkgs) continue
@@ -102,7 +136,7 @@ object ThreatRules {
             }
         }
 
-        // 5. Scam-style APK names.
+        // 7. Scam-style APK names.
         if (a.sideloaded) {
             val hit = SCAM_WORDS.firstOrNull { name.contains(it) }
             if (hit != null) {

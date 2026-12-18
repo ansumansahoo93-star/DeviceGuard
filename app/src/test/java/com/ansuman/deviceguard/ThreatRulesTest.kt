@@ -59,4 +59,15 @@ class ThreatRulesTest {
     @Test fun scamWordsIgnoredForStoreApps() {
         assertFalse(titles(app(label = "KYC Helper", sideloaded = false)).contains("Matches common APK-scam naming"))
     }
+
+    @Test fun remoteControlAppIsHighEvenFromStore() {
+        val f = ThreatRules.evaluateOne(app(pkg = "com.anydesk.anydeskandroid", label = "AnyDesk"))
+        assertTrue(f.any { it.title.startsWith("Remote-control app installed") && it.severity == Severity.HIGH })
+    }
+
+    @Test fun sideloadedAppReadingPhotosIsTheftRisk() {
+        assertTrue(titles(app(sideloaded = true, granted = setOf("android.permission.READ_MEDIA_IMAGES"))).contains("Photo & file theft risk"))
+        assertTrue(titles(app(sideloaded = true, access = setOf(Access.ALL_FILES))).contains("Photo & file theft risk"))
+        assertFalse(titles(app(sideloaded = false, granted = setOf("android.permission.READ_MEDIA_IMAGES"))).contains("Photo & file theft risk"))
+    }
 }

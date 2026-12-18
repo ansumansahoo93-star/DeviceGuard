@@ -38,10 +38,14 @@ object PermissionScanner {
         Manifest.permission.ACCESS_BACKGROUND_LOCATION to "background location",
         Manifest.permission.READ_CONTACTS to "contacts",
         Manifest.permission.BODY_SENSORS to "body sensors",
+        "android.permission.READ_MEDIA_IMAGES" to "photos",
+        "android.permission.READ_MEDIA_VIDEO" to "videos",
+        "android.permission.READ_EXTERNAL_STORAGE" to "storage",
     )
 
     private const val OP_OVERLAY = "android:system_alert_window"
     private const val OP_INSTALL = "android:request_install_packages"
+    private const val OP_ALL_FILES = "android:manage_external_storage"
 
     fun scan(ctx: Context, apps: List<AppInfo>): PermissionReport {
         val out = mutableListOf<Finding>()
@@ -112,6 +116,11 @@ object PermissionScanner {
                 grant(a, Access.INSTALL_PACKAGES)
                 add(Severity.MEDIUM, a, "Allowed to install other apps",
                     "This is how 'dropper' malware pulls in a second, more dangerous app. Revoke unless it's a file manager or store you trust.")
+            }
+            if ("android.permission.MANAGE_EXTERNAL_STORAGE" in a.requested && opAllowed(ctx, OP_ALL_FILES, a)) {
+                grant(a, Access.ALL_FILES)
+                add(Severity.MEDIUM, a, "Can read all your files",
+                    "\"All files access\": every photo, video, document and download on the phone. Only file managers and backup apps should have this.")
             }
         }
         return PermissionReport(out, access)

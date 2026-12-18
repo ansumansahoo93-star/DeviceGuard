@@ -19,6 +19,8 @@ object Fixes {
                 "Revoke" to Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$pkg"))
             f.title == "Can draw over other apps" && pkg != null ->
                 "Revoke" to Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$pkg"))
+            f.title == "Can read all your files" && pkg != null && android.os.Build.VERSION.SDK_INT >= 30 ->
+                "Revoke" to Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$pkg"))
             f.title == "Accessibility service enabled" -> "Turn off" to Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             f.title == "Reads all notifications" -> "Turn off" to Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             f.title == "Device administrator" -> "Remove" to Intent(Settings.ACTION_SECURITY_SETTINGS)
