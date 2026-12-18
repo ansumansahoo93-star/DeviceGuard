@@ -21,11 +21,18 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Run unit tests and build APK
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee build.log
 
-      - name: Build APK
-        run: ./gradlew --no-daemon assembleDebug
+      - name: Publish the build log if it failed (so it can be read without signing in)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete build-log --yes --cleanup-tag || true
+          gh release create build-log build.log --title "Last failed build log" --notes "Commit ${GITHUB_SHA::7}" --prerelease
 
       - name: Publish APK as the "latest" release (download it from your phone)
         env:

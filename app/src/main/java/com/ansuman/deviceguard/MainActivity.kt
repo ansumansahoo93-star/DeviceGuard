@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import com.ansuman.deviceguard.monitor.GuardService
 import com.ansuman.deviceguard.monitor.MonitorWorker
 import com.ansuman.deviceguard.monitor.Notifier
 import com.ansuman.deviceguard.scan.*
@@ -71,6 +74,7 @@ private fun DeviceGuardScreen() {
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
     var confirmTrust by remember { mutableStateOf(false) }
     var monitoring by remember { mutableStateOf(MonitorWorker.isEnabled(app)) }
+    var live by remember { mutableStateOf(GuardService.isEnabled(app)) }
     var showAccepted by remember { mutableStateOf(false) }
 
     fun scan() = scope.launch {
@@ -87,12 +91,27 @@ private fun DeviceGuardScreen() {
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) message = "Monitoring is on, but alerts can't show until you allow notifications in Settings."
     }
+    fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
     fun setMonitoring(on: Boolean) {
         MonitorWorker.setEnabled(app, on)
         monitoring = on
-        if (on && Build.VERSION.SDK_INT >= 33 &&
-            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (on) askNotifications()
+    }
+    fun setLive(on: Boolean) {
+        if (on) askNotifications()
+        message = try {
+            GuardService.setEnabled(app, on); live = on
+            if (on) "Live protection on: you'll be alerted within seconds of a risky install or access grant." else null
+        } catch (e: Exception) { "Couldn't start live protection: ${e.message}" }
+    }
+    fun safeDns() {
+        app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Private DNS", NetworkScanner.SAFE_DNS))
+        message = "Copied ${NetworkScanner.SAFE_DNS}. In Settings, open Private DNS (often under Network & internet or Connections → More), choose \"Private DNS provider hostname\", paste, and save."
+        runCatching { ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -174,6 +193,18 @@ private fun DeviceGuardScreen() {
             OutlinedButton(onClick = { threatListLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Import threat list (SHA-256 hashes)")
             }
+        }
+        item {
+            Text("Protection", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.padding(top = 8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Live protection", fontWeight = FontWeight.SemiBold)
+                    Text("Alerts within seconds when an app is installed or gets screen, notification or certificate access, with one-tap uninstall.", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = live, onCheckedChange = { setLive(it) })
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { safeDns() }, modifier = Modifier.fillMaxWidth()) { Text("Block phishing sites (set safe DNS)") }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -264,6 +295,7 @@ private fun Header(result: ScanResult?, active: List<Finding>, score: Int, busy:
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FindingCard(f: Finding, actionLabel: String?, onAction: () -> Unit) {
     val ctx = LocalContext.current
@@ -279,13 +311,16 @@ private fun FindingCard(f: Finding, actionLabel: String?, onAction: () -> Unit) 
             }
             f.appLabel?.let { Text("$it  ·  ${f.packageName}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
             Text(f.detail, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
-            Row {
+            FlowRow {
                 f.packageName?.let { pkg ->
                     TextButton(onClick = {
                         runCatching {
                             ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null)))
                         }
-                    }) { Text("Open app settings") }
+                    }) { Text("App settings") }
+                }
+                Fixes.forFinding(f)?.let { (label, intent) ->
+                    TextButton(onClick = { runCatching { ctx.startActivity(intent) } }) { Text(label, fontWeight = FontWeight.Bold) }
                 }
                 actionLabel?.let { TextButton(onClick = onAction) { Text(it) } }
             }

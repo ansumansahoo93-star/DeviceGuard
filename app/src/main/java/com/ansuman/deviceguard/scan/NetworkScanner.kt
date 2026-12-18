@@ -11,6 +11,9 @@ import java.security.cert.X509Certificate
 /** Things that let someone read or redirect your traffic: user CA certificates, VPNs, plain DNS. */
 object NetworkScanner {
 
+    const val SAFE_DNS = "dns.quad9.net"
+    private val FILTERING_DNS = listOf("quad9", "adguard", "cleanbrowsing", "nextdns", "family.cloudflare", "security.cloudflare", "controld")
+
     fun scan(ctx: Context, apps: List<AppInfo>): List<Finding> {
         val out = mutableListOf<Finding>()
         fun add(sev: Severity, title: String, detail: String, a: AppInfo? = null) =
@@ -29,11 +32,18 @@ object NetworkScanner {
             }
         }
 
-        // 2. Private DNS (Android 9+). Hidden setting on some ROMs: skipped silently if unreadable.
-        val dns = runCatching { Settings.Global.getString(ctx.contentResolver, "private_dns_mode") }.getOrNull()
-        if (dns == "off") {
-            add(Severity.LOW, "Private DNS is off",
-                "On public Wi-Fi, anyone on the network can see and tamper with which sites you look up. Set Private DNS to Automatic, or a provider such as dns.google.")
+        // 2. Private DNS — with a filtering resolver it blocks known phishing and malware sites for every app.
+        val cr = ctx.contentResolver
+        val dns = runCatching { Settings.Global.getString(cr, "private_dns_mode") }.getOrNull()
+        val host = runCatching { Settings.Global.getString(cr, "private_dns_specifier") }.getOrNull().orEmpty()
+        when (dns) {
+            "off" -> add(Severity.MEDIUM, "Phishing-site blocking is off",
+                "Private DNS is off. Set it to the hostname $SAFE_DNS and every app and browser will refuse to open known phishing and malware sites.")
+            "opportunistic" -> add(Severity.LOW, "Phishing-site blocking is off",
+                "Private DNS is on \"Automatic\": lookups are encrypted, but dangerous sites aren't blocked. Set the hostname to $SAFE_DNS.")
+            "hostname" -> if (FILTERING_DNS.none { host.contains(it, ignoreCase = true) }) {
+                add(Severity.INFO, "Private DNS: $host", "Encrypted. Check that this provider blocks malicious domains (for example $SAFE_DNS does).")
+            }
         }
 
         // 3. VPN apps and whether a VPN is carrying traffic right now.
