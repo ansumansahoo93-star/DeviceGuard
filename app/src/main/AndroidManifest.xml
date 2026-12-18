@@ -55,6 +55,15 @@
                 android:value="Real-time security monitoring: alerts when apps are installed or given accessibility, notification or certificate access." />
         </service>
 
+        <service
+            android:name=".monitor.CallShieldService"
+            android:exported="true"
+            android:permission="android.permission.BIND_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".monitor.BootReceiver"
             android:exported="false">

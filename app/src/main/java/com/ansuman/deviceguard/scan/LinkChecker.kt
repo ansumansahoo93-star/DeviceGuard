@@ -51,6 +51,8 @@ object LinkChecker {
 
     private val PHRASES_HIGH = listOf(
         "upi pin" to "Asks for your UPI PIN. You never need a PIN to RECEIVE money — only to send it.",
+        "ओटीपी" to "Asks about an OTP. No bank, courier or official ever needs your OTP.",
+        "ଓଟିପି" to "Asks about an OTP. No bank, courier or official ever needs your OTP.",
         "share otp" to "Asks you to share an OTP. No bank, courier or official ever needs your OTP.",
         "otp share" to "Asks you to share an OTP. No bank, courier or official ever needs your OTP.",
         "anydesk" to "Mentions AnyDesk: scammers use screen-sharing apps to watch you enter your PIN.",
@@ -85,6 +87,17 @@ object LinkChecker {
         "pan card" to "PAN update messages are a common way to reach fake bank pages.",
         "band ho jayega" to "Threatens your account will be closed — pressure tactic.",
         "turant" to "Says \"immediately\" — pressure to act without thinking.",
+        // Hindi
+        "केवाईसी" to "Mentions KYC — fake \"KYC update\" messages are the most common bank scam.",
+        "खाता बंद" to "Threatens to close your account — pressure tactic.",
+        "इनाम" to "Offers a prize — you can't win something you never entered.",
+        "लॉटरी" to "Lottery or prize — you can't win something you never entered.",
+        "बिजली" to "Electricity disconnection messages are a common scam.",
+        // Odia
+        "କେୱାଇସି" to "Mentions KYC — fake \"KYC update\" messages are the most common bank scam.",
+        "ଖାତା ବନ୍ଦ" to "Threatens to close your account — pressure tactic.",
+        "ପୁରସ୍କାର" to "Offers a prize — you can't win something you never entered.",
+        "ବିଦ୍ୟୁତ" to "Electricity disconnection messages are a common scam.",
     )
 
     fun check(text: String): Result {

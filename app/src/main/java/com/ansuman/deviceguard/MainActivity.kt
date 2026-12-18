@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.content.ClipData
 import android.content.ClipboardManager
+import com.ansuman.deviceguard.monitor.CallShieldService
 import com.ansuman.deviceguard.monitor.GuardService
 import com.ansuman.deviceguard.monitor.MonitorWorker
 import com.ansuman.deviceguard.monitor.Notifier
@@ -211,6 +212,7 @@ private fun DeviceGuardScreen(sharedText: String? = null) {
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = { safeDns() }, modifier = Modifier.fillMaxWidth()) { Text("Block phishing sites (set safe DNS)") }
         }
+        item { CallShieldCard() }
         item { MoneySafetyChecklist() }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -331,6 +333,53 @@ private fun FindingCard(f: Finding, actionLabel: String?, onAction: () -> Unit) 
                     TextButton(onClick = { runCatching { ctx.startActivity(intent) } }) { Text(label, fontWeight = FontWeight.Bold) }
                 }
                 actionLabel?.let { TextButton(onClick = onAction) { Text(it) } }
+            }
+        }
+    }
+}
+
+/** Call shield: blocks international, spoofed and blocked numbers that aren't in your contacts, before the phone rings. */
+@Composable
+private fun CallShieldCard() {
+    val ctx = LocalContext.current
+    val app = ctx.applicationContext
+    if (Build.VERSION.SDK_INT < 29) return
+    val rm = remember { ctx.getSystemService(android.app.role.RoleManager::class.java) }
+    var held by remember { mutableStateOf(rm?.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING) == true) }
+    var st by remember { mutableStateOf(CallShieldService.settings(app)) }
+    var number by remember { mutableStateOf("") }
+    val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        held = rm?.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING) == true
+    }
+    fun update(n: CallRules.Settings) { st = n; CallShieldService.save(app, n) }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Call shield", fontWeight = FontWeight.Bold)
+            Text("Rejects scam calls before your phone rings. Your saved contacts are never blocked.", style = MaterialTheme.typography.bodySmall)
+            if (!held) {
+                Button(onClick = {
+                    rm?.let { roleLauncher.launch(it.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)) }
+                }, modifier = Modifier.padding(top = 6.dp)) { Text("Turn on call shield") }
+            } else {
+                Text("On", color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+                @Composable
+                fun toggle(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = value, onCheckedChange = onChange)
+                    }
+                }
+                toggle("Block international numbers", st.blockInternational) { update(st.copy(blockInternational = it)) }
+                toggle("Block faked caller IDs", st.blockSpoofed) { update(st.copy(blockSpoofed = it)) }
+                toggle("Block telemarketing (140…)", st.blockPromotional) { update(st.copy(blockPromotional = it)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(number, { number = it }, label = { Text("Block a number") }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        if (number.count { it.isDigit() } >= 5) { update(st.copy(blocked = st.blocked + CallRules.normalise(number))); number = "" }
+                    }) { Text("Add") }
+                }
+                if (st.blocked.isNotEmpty()) Text("Blocked: ${st.blocked.joinToString()}", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
