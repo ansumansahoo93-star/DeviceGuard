@@ -211,6 +211,7 @@ private fun DeviceGuardScreen(sharedText: String? = null) {
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = { safeDns() }, modifier = Modifier.fillMaxWidth()) { Text("Block phishing sites (set safe DNS)") }
         }
+        item { MoneySafetyChecklist() }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
@@ -330,6 +331,48 @@ private fun FindingCard(f: Finding, actionLabel: String?, onAction: () -> Unit) 
                     TextButton(onClick = { runCatching { ctx.startActivity(intent) } }) { Text(label, fontWeight = FontWeight.Bold) }
                 }
                 actionLabel?.let { TextButton(onClick = onAction) { Text(it) } }
+            }
+        }
+    }
+}
+
+/**
+ * The ways money leaves an account "without any OTP" in India, and the one-tap step that closes each.
+ * These live outside the phone's apps (SIM, Aadhaar, telecom), so the app can't check them itself.
+ */
+@Composable
+private fun MoneySafetyChecklist() {
+    val ctx = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    fun go(i: Intent) = runCatching { ctx.startActivity(i) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Money safety: \"debited without OTP\"", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { open = !open }) { Text(if (open) "Hide" else "Show") }
+            }
+            if (open) {
+                @Composable
+                fun step(title: String, why: String, label: String, intent: Intent) {
+                    Text(title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                    Text(why, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { go(intent) }) { Text(label) }
+                }
+                step("1. Lock your Aadhaar fingerprints",
+                    "AePS fraud withdraws cash with copied fingerprints and needs no OTP. Locking biometrics stops it; unlock only when you need it.",
+                    "Open UIDAI (Lock/Unlock Biometrics)", Intent(Intent.ACTION_VIEW, Uri.parse("https://myaadhaar.uidai.gov.in/")))
+                step("2. Check your calls aren't being forwarded",
+                    "Scammers ask you to dial a code that forwards your calls, so OTP calls reach them. This opens *#21# in the dialer — press call. If anything says \"forwarded\", dial ##002# to cancel all forwarding.",
+                    "Check call forwarding", Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode("*#21#"))))
+                step("3. Watch for sudden \"No service\"",
+                    "If your SIM suddenly loses network for no reason, it may have been swapped to a fraudster's SIM. Call your operator from another phone at once.",
+                    "Open network settings", Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                step("4. Install every system update",
+                    "Rare \"zero-click\" attacks need no tap at all, and are fixed by updates. Device Guard already warns when your patch is old.",
+                    "Open settings", Intent(Settings.ACTION_SETTINGS))
+                step("5. If money is taken: call 1930 immediately",
+                    "The national cyber-fraud helpline can freeze money in transit. The first hour matters most. Then report at cybercrime.gov.in.",
+                    "Call 1930", Intent(Intent.ACTION_DIAL, Uri.parse("tel:1930")))
             }
         }
     }
