@@ -1,0 +1,328 @@
+package com.ansuman.deviceguard
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ansuman.deviceguard.monitor.MonitorWorker
+import com.ansuman.deviceguard.monitor.Notifier
+import com.ansuman.deviceguard.scan.*
+import com.ansuman.deviceguard.store.AcceptedRisks
+import com.ansuman.deviceguard.store.Baseline
+import com.ansuman.deviceguard.store.BackupCodec
+import com.ansuman.deviceguard.store.BlocklistStore
+import com.ansuman.deviceguard.store.SecureStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.crypto.AEADBadTagException
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Findings reveal what's on the phone: block screenshots and the recent-apps thumbnail.
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                Surface(Modifier.fillMaxSize()) { DeviceGuardScreen() }
+            }
+        }
+    }
+}
+
+private enum class PassMode { EXPORT, IMPORT }
+
+@Composable
+private fun DeviceGuardScreen() {
+    val ctx = LocalContext.current
+    val app = ctx.applicationContext
+    val scope = rememberCoroutineScope()
+    val store = remember { SecureStore(app) }
+
+    var result by remember { mutableStateOf<ScanResult?>(null) }
+    var accepted by remember { mutableStateOf(AcceptedRisks.load(app)) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var passMode by remember { mutableStateOf<PassMode?>(null) }
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var confirmTrust by remember { mutableStateOf(false) }
+    var monitoring by remember { mutableStateOf(MonitorWorker.isEnabled(app)) }
+    var showAccepted by remember { mutableStateOf(false) }
+
+    fun scan() = scope.launch {
+        busy = true
+        result = try {
+            withContext(Dispatchers.Default) { Scanner.run(app, store) }.also { Notifier.remember(app, it) }
+        } catch (e: Exception) {
+            message = "Scan failed: ${e.message}"; result
+        }
+        busy = false
+    }
+    LaunchedEffect(Unit) { scan() }
+
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) message = "Monitoring is on, but alerts can't show until you allow notifications in Settings."
+    }
+    fun setMonitoring(on: Boolean) {
+        MonitorWorker.setEnabled(app, on)
+        monitoring = on
+        if (on && Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) { pendingUri = uri; passMode = PassMode.EXPORT }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { pendingUri = uri; passMode = PassMode.IMPORT }
+    }
+    val threatListLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            message = withContext(Dispatchers.IO) {
+                try {
+                    val text = app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: error("Could not open file")
+                    val hashes = Blocklist.parse(text)
+                    if (hashes.isEmpty()) "No SHA-256 hashes found in that file."
+                    else { BlocklistStore.save(app, hashes); "Threat list loaded: ${hashes.size} hashes. Rescanning." }
+                } catch (e: Exception) { "Failed: ${e.message}" }
+            }
+            scan()
+        }
+    }
+
+    fun runBackup(mode: PassMode, pass: CharArray) {
+        val uri = pendingUri ?: return
+        scope.launch {
+            busy = true
+            message = withContext(Dispatchers.IO) {
+                try {
+                    when (mode) {
+                        PassMode.EXPORT -> {
+                            val json = store.load() ?: return@withContext "Set a baseline first (\"Trust current state\")."
+                            val blob = BackupCodec.encrypt(json, pass)
+                            app.contentResolver.openOutputStream(uri)?.use { it.write(blob) } ?: error("Could not open file")
+                            "Encrypted backup saved. Without the passphrase it cannot be read or altered undetected."
+                        }
+                        PassMode.IMPORT -> {
+                            val blob = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not open file")
+                            val json = BackupCodec.decrypt(blob, pass)
+                            Baseline.fromJson(json) // validate structure before trusting it
+                            store.save(json)
+                            "Backup verified and restored. Rescanning against it."
+                        }
+                    }
+                } catch (e: AEADBadTagException) {
+                    "Backup FAILED integrity check: wrong passphrase, or the file was modified."
+                } catch (e: Exception) {
+                    "Failed: ${e.message}"
+                } finally {
+                    pass.fill('\u0000')
+                }
+            }
+            busy = false
+            if (mode == PassMode.IMPORT) scan()
+        }
+    }
+
+    val all = result?.findings.orEmpty()
+    val active = all.filter { it.key !in accepted }
+    val acceptedFindings = all.filter { it.key in accepted }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item { Header(result, active, Scoring.score(all, accepted), busy) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { scan() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Scan") }
+                OutlinedButton(onClick = { confirmTrust = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Trust current state") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { exportLauncher.launch("device-guard-baseline.dgbk") }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Export backup") }
+                OutlinedButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Restore backup") }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { threatListLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Import threat list (SHA-256 hashes)")
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Background monitoring", fontWeight = FontWeight.SemiBold)
+                    Text("Checks every 6 h, scans only when apps change, alerts on new HIGH risks.", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = monitoring, onCheckedChange = { setMonitoring(it) })
+            }
+        }
+        message?.let { m -> item { Text(m, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) } }
+
+        for (cat in Category.entries) {
+            val inCat = active.filter { it.category == cat }
+            item { Text("${cat.label} (${inCat.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.padding(top = 12.dp)) }
+            if (inCat.isEmpty() && result != null) item { Text("Nothing flagged.", style = MaterialTheme.typography.bodyMedium) }
+            items(inCat, key = { it.key }) { f ->
+                FindingCard(f, actionLabel = if (f.severity == Severity.INFO) null else "Accept risk") {
+                    accepted = AcceptedRisks.set(app, f.key, true)
+                }
+            }
+        }
+
+        if (acceptedFindings.isNotEmpty()) {
+            item {
+                TextButton(onClick = { showAccepted = !showAccepted }) {
+                    Text("${if (showAccepted) "Hide" else "Show"} accepted risks (${acceptedFindings.size})")
+                }
+            }
+            if (showAccepted) items(acceptedFindings, key = { "acc:" + it.key }) { f ->
+                FindingCard(f, actionLabel = "Undo accept") { accepted = AcceptedRisks.set(app, f.key, false) }
+            }
+        }
+        item {
+            Text(
+                "Everything stays on this phone. The app has no internet permission, so it cannot send data anywhere.",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 16.dp),
+            )
+        }
+    }
+
+    if (confirmTrust) {
+        AlertDialog(
+            onDismissRequest = { confirmTrust = false },
+            title = { Text("Trust the current state?") },
+            text = { Text("Only do this after you've dealt with every HIGH finding. Future scans will flag anything that changes from now.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmTrust = false
+                    scope.launch {
+                        busy = true
+                        message = try {
+                            withContext(Dispatchers.Default) { Scanner.trustCurrentState(app, store) }
+                            "Baseline saved (encrypted, on this phone only). Export a backup to keep it safe."
+                        } catch (e: Exception) { "Could not save baseline: ${e.message}" }
+                        busy = false
+                        scan()
+                    }
+                }) { Text("Trust") }
+            },
+            dismissButton = { TextButton(onClick = { confirmTrust = false }) { Text("Cancel") } },
+        )
+    }
+
+    passMode?.let { mode ->
+        PassphraseDialog(mode, onDismiss = { passMode = null }) { pass -> passMode = null; runBackup(mode, pass) }
+    }
+}
+
+@Composable
+private fun Header(result: ScanResult?, active: List<Finding>, score: Int, busy: Boolean) {
+    Column {
+        Text("Device Guard", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        when {
+            busy && result == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Scanning…")
+            }
+            result != null -> {
+                val high = active.count { it.severity == Severity.HIGH }
+                val med = active.count { it.severity == Severity.MEDIUM }
+                Text("Hardening score: $score/100", fontSize = 20.sp, color = scoreColor(score), fontWeight = FontWeight.SemiBold)
+                Text("$high high · $med medium · ${result.appCount} apps in ${"%.1f".format(result.durationMs / 1000.0)} s" +
+                    if (result.hasBaseline) " · baseline active" else " · no baseline")
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FindingCard(f: Finding, actionLabel: String?, onAction: () -> Unit) {
+    val ctx = LocalContext.current
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    f.severity.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.background(severityColor(f.severity), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(f.title, fontWeight = FontWeight.SemiBold)
+            }
+            f.appLabel?.let { Text("$it  ·  ${f.packageName}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+            Text(f.detail, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+            Row {
+                f.packageName?.let { pkg ->
+                    TextButton(onClick = {
+                        runCatching {
+                            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null)))
+                        }
+                    }) { Text("Open app settings") }
+                }
+                actionLabel?.let { TextButton(onClick = onAction) { Text(it) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PassphraseDialog(mode: PassMode, onDismiss: () -> Unit, onConfirm: (CharArray) -> Unit) {
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    val export = mode == PassMode.EXPORT
+    val ok = if (export) p1.length >= 10 && p1 == p2 else p1.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (export) "Protect backup" else "Unlock backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (export) Text("At least 10 characters. There is no recovery if you forget it.")
+                OutlinedTextField(p1, { p1 = it }, label = { Text("Passphrase") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                if (export) OutlinedTextField(p2, { p2 = it }, label = { Text("Repeat passphrase") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(p1.toCharArray()) }, enabled = ok) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+private fun severityColor(s: Severity) = when (s) {
+    Severity.HIGH -> Color(0xFFC62828)
+    Severity.MEDIUM -> Color(0xFFEF6C00)
+    Severity.LOW -> Color(0xFF616161)
+    Severity.INFO -> Color(0xFF1565C0)
+}
+
+private fun scoreColor(score: Int) = when {
+    score >= 80 -> Color(0xFF2E7D32)
+    score >= 50 -> Color(0xFFEF6C00)
+    else -> Color(0xFFC62828)
+}
